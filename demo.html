@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tempo | AI Music Concierge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+          colors: {
+            background: '#050505',
+            surface: '#121212',
+            surfaceHighlight: '#1A1A1A',
+            primary: '#E5E5E5',
+            secondary: '#A3A3A3',
+            accent: '#1DB954',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { background-color: #050505; color: #E5E5E5; font-family: 'Inter', sans-serif; overflow-x: hidden; }
+    .glass-panel { background-color: rgba(18, 18, 18, 0.4); backdrop-filter: blur(24px); border: 1px solid rgba(255,255,255,0.05); box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); }
+    .modal-overlay { background-color: rgba(0,0,0,0.7); backdrop-filter: blur(5px); }
+    #three-canvas { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; }
+    .glow-accent { box-shadow: 0 0 40px rgba(29,185,84,0.3), 0 0 80px rgba(29,185,84,0.1); }
+    @keyframes float { 0%,100% { transform: translateY(0px); } 50% { transform: translateY(-10px); } }
+    .float-anim { animation: float 6s ease-in-out infinite; }
+    .player-bar { position: fixed; bottom: 0; left: 0; right: 0; z-index: 100; background: rgba(10,10,10,0.92); backdrop-filter: blur(30px); border-top: 1px solid rgba(255,255,255,0.07); padding: 0; }
+    .progress-bar-track { width: 100%; height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; cursor: pointer; position: relative; }
+    .progress-bar-fill { height: 100%; border-radius: 2px; background: #1DB954; transition: width 0.5s linear; position: relative; }
+    .progress-bar-fill::after { content: ''; position: absolute; right: -5px; top: -4px; width: 12px; height: 12px; border-radius: 50%; background: white; opacity: 0; transition: opacity 0.2s; }
+    .progress-bar-track:hover .progress-bar-fill::after { opacity: 1; }
+    .ctrl-btn { background: none; border: none; color: rgba(255,255,255,0.7); cursor: pointer; padding: 6px; border-radius: 50%; transition: all 0.2s; display: flex; align-items: center; justify-content: center; }
+    .ctrl-btn:hover { color: white; background: rgba(255,255,255,0.1); transform: scale(1.1); }
+    .ctrl-btn.play-btn { color: black; background: white; width: 38px; height: 38px; border-radius: 50%; }
+    .ctrl-btn.play-btn:hover { transform: scale(1.06); background: #e0e0e0; }
+    .track-row-playing { background: rgba(29,185,84,0.08) !important; }
+  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  
+  <!-- React & ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel Standalone -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Framer Motion -->
+  <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+  <!-- Spotify Web Playback SDK -->
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+  <!-- Three.js -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+</head>
+<body>
+  <canvas id="three-canvas"></canvas>
+  <div id="root"></div>
+
+  <script>
+  // Three.js 3D Background
+  (function(){
+    const canvas = document.getElementById('three-canvas');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+    camera.position.z = 30;
+    const renderer = new THREE.WebGLRenderer({canvas, alpha:true, antialias:true});
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const meshes = [];
+    const geoTypes = [
+      new THREE.IcosahedronGeometry(1.5, 0),
+      new THREE.OctahedronGeometry(1.2, 0),
+      new THREE.TorusGeometry(1, 0.4, 8, 16),
+      new THREE.TetrahedronGeometry(1.3, 0)
+    ];
+    for(let i=0;i<12;i++){
+      const geo = geoTypes[i % geoTypes.length];
+      const mat = new THREE.MeshBasicMaterial({color: i%3===0 ? 0x1DB954 : i%3===1 ? 0x3b82f6 : 0xffffff, wireframe:true, transparent:true, opacity: 0.08 + Math.random()*0.07});
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set((Math.random()-0.5)*50, (Math.random()-0.5)*30, (Math.random()-0.5)*20 - 10);
+      mesh.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, 0);
+      mesh.userData = {rx: (Math.random()-0.5)*0.005, ry: (Math.random()-0.5)*0.005, floatSpeed: 0.3+Math.random()*0.5, floatAmp: 0.5+Math.random()*1, origY: mesh.position.y};
+      scene.add(mesh); meshes.push(mesh);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    const starCount = 600;
+    const starPos = new Float32Array(starCount*3);
+    for(let i=0;i<starCount*3;i++) starPos[i]=(Math.random()-0.5)*100;
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const starMat = new THREE.PointsMaterial({color:0xffffff, size:0.08, transparent:true, opacity:0.5});
+    scene.add(new THREE.Points(starGeo, starMat));
+    let mouseX=0, mouseY=0;
+    document.addEventListener('mousemove', e => { mouseX=(e.clientX/window.innerWidth-0.5)*2; mouseY=(e.clientY/window.innerHeight-0.5)*2; });
+    window.addEventListener('resize', () => { camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    function animate(){
+      requestAnimationFrame(animate);
+      const t = Date.now()*0.001;
+      meshes.forEach(m => { m.rotation.x+=m.userData.rx; m.rotation.y+=m.userData.ry; m.position.y=m.userData.origY+Math.sin(t*m.userData.floatSpeed)*m.userData.floatAmp; });
+      camera.position.x += (mouseX*3 - camera.position.x)*0.02;
+      camera.position.y += (-mouseY*2 - camera.position.y)*0.02;
+      camera.lookAt(0,0,0);
+      renderer.render(scene, camera);
+    }
+    animate();
+  })();
+  </script>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+    const { motion, AnimatePresence } = window.Motion;
+
+    // SVG Icons
+    const Sparkles = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>;
+    const Play = ({size=16, fill="none"}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill={fill} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>;
+    const ExternalLink = ({size=20}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>;
+    const Headset = ({size=32, className=""}) => <svg className={className} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5Zm0 0a9 9 0 1 1 18 0m0 0v5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z"/></svg>;
+    const Disc3 = ({size=16}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/></svg>;
+    const Layers = ({size=16}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 17 22 12"/></svg>;
+    const SettingsIcon = ({size=24}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>;
+    const CloseIcon = ({size=24}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
+
+    const loadingTexts = [
+      "Analyzing your vibe with Gemini AI...",
+      "Digging through the crates on Spotify...",
+      "Tuning the frequencies...",
+      "Curating the perfect soundscape..."
+    ];
+
+    // Spotify PKCE helpers
+    function generateRandomString(len) { const arr = new Uint8Array(len); crypto.getRandomValues(arr); return Array.from(arr, b => b.toString(16).padStart(2,'0')).join('').slice(0,len); }
+    async function sha256(plain) { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(plain)); }
+    function base64urlencode(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+
+    function App() {
+      const [status, setStatus] = useState('idle');
+      const [prompt, setPrompt] = useState('');
+      const [mode, setMode] = useState('playlist');
+      const [loadingTextIndex, setLoadingTextIndex] = useState(0);
+      const [showSettings, setShowSettings] = useState(false);
+      const [spotifyUserToken, setSpotifyUserToken] = useState(null);
+      const [exporting, setExporting] = useState(false);
+      
+      const [geminiKey, setGeminiKey] = useState('AIzaSyCn3E6CgDLmvsgMlEs0KGPAEIae1P_rtEY');
+      const [spotifyClientId, setSpotifyClientId] = useState('91c9c0091bf543d6bfb94002124a8c27');
+      const [spotifyClientSecret, setSpotifyClientSecret] = useState('08e23ec7534d48aea7dd5bd36f921efa');
+      
+      const [playlistData, setPlaylistData] = useState(null);
+
+      // Player state
+      const [player, setPlayer] = useState(null);
+      const [deviceId, setDeviceId] = useState(null);
+      const [playerState, setPlayerState] = useState(null); // { paused, position, duration, track }
+      const [progressMs, setProgressMs] = useState(0);
+      const progressRef = React.useRef(null);
+      const playerRef = React.useRef(null);
+
+      // Handle Spotify OAuth callback
+      useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const code = params.get('code');
+        if (code) {
+          const verifier = sessionStorage.getItem('spotify_code_verifier');
+          const cId = localStorage.getItem('spotifyClientId') || '91c9c0091bf543d6bfb94002124a8c27';
+          fetch('https://accounts.spotify.com/api/token', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: new URLSearchParams({ grant_type:'authorization_code', code, redirect_uri: window.location.origin + '/', client_id: cId, code_verifier: verifier })
+          }).then(r => r.json()).then(data => {
+            if (data.access_token) { setSpotifyUserToken(data.access_token); sessionStorage.setItem('spotify_user_token', data.access_token); }
+            window.history.replaceState({}, '', window.location.pathname);
+          }).catch(() => {});
+        }
+        const saved = sessionStorage.getItem('spotify_user_token');
+        if (saved) setSpotifyUserToken(saved);
+      }, []);
+
+      // Init Spotify Web Playback SDK when token is ready
+      useEffect(() => {
+        if (!spotifyUserToken) return;
+        window.onSpotifyWebPlaybackSDKReady = () => {
+          const p = new window.Spotify.Player({
+            name: 'Tempo AI Player',
+            getOAuthToken: cb => cb(spotifyUserToken),
+            volume: 0.8
+          });
+          p.addListener('ready', ({ device_id }) => { setDeviceId(device_id); });
+          p.addListener('player_state_changed', state => {
+            if (!state) return;
+            setPlayerState({
+              paused: state.paused,
+              position: state.position,
+              duration: state.duration,
+              track: state.track_window?.current_track
+            });
+            setProgressMs(state.position);
+          });
+          p.connect();
+          setPlayer(p);
+          playerRef.current = p;
+        };
+        // Re-trigger SDK init if already loaded
+        if (window.Spotify) window.onSpotifyWebPlaybackSDKReady();
+      }, [spotifyUserToken]);
+
+      // Progress ticker
+      useEffect(() => {
+        if (!playerState || playerState.paused) return;
+        const interval = setInterval(() => {
+          setProgressMs(p => Math.min(p + 500, playerState?.duration || p));
+        }, 500);
+        return () => clearInterval(interval);
+      }, [playerState?.paused, playerState?.duration]);
+
+      const playTrack = async (trackId) => {
+        if (!spotifyUserToken) { loginSpotify(); return; }
+        if (!deviceId) { alert('Spotify player is initializing, please wait a moment and try again.'); return; }
+        await fetch(`https://api.spotify.com/v1/me/player/play?device_id=${deviceId}`, {
+          method: 'PUT',
+          headers: { 'Authorization': `Bearer ${spotifyUserToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uris: [`spotify:track:${trackId}`] })
+        });
+      };
+
+      const togglePlay = () => { if (playerRef.current) playerRef.current.togglePlay(); };
+      const skipNext = () => { if (playerRef.current) playerRef.current.nextTrack(); };
+      const skipPrev = () => { if (playerRef.current) playerRef.current.previousTrack(); };
+
+      const seekTo = (e) => {
+        if (!playerRef.current || !playerState) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = (e.clientX - rect.left) / rect.width;
+        const ms = Math.floor(ratio * playerState.duration);
+        playerRef.current.seek(ms);
+        setProgressMs(ms);
+      };
+
+      const fmt = (ms) => { const s = Math.floor(ms/1000); return `${Math.floor(s/60)}:${(s%60).toString().padStart(2,'0')}`; };
+
+      useEffect(() => {
+        setGeminiKey(localStorage.getItem('geminiKey') || 'AIzaSyCn3E6CgDLmvsgMlEs0KGPAEIae1P_rtEY');
+        setSpotifyClientId(localStorage.getItem('spotifyClientId') || '91c9c0091bf543d6bfb94002124a8c27');
+        setSpotifyClientSecret(localStorage.getItem('spotifyClientSecret') || '08e23ec7534d48aea7dd5bd36f921efa');
+      }, []);
+
+      const saveSettings = () => {
+        localStorage.setItem('geminiKey', geminiKey);
+        localStorage.setItem('spotifyClientId', spotifyClientId);
+        localStorage.setItem('spotifyClientSecret', spotifyClientSecret);
+        setShowSettings(false);
+      };
+
+      useEffect(() => {
+        let interval;
+        if (status === 'loading') {
+          interval = setInterval(() => {
+            setLoadingTextIndex(i => (i + 1) % loadingTexts.length);
+          }, 2500);
+        }
+        return () => clearInterval(interval);
+      }, [status]);
+
+      const handleGenerate = async () => {
+        if (!prompt.trim()) return;
+        
+        if (!geminiKey || !spotifyClientId || !spotifyClientSecret) {
+          alert("Please configure your API keys in the settings first.");
+          setShowSettings(true);
+          return;
+        }
+
+        setStatus('loading');
+        setLoadingTextIndex(0);
+
+        try {
+          // 1. Fetch from Gemini
+          const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${geminiKey}`;
+          const promptText = `Act as an expert music curator. The user wants: "${prompt}". Return a JSON array of exactly 10 songs that perfectly match this vibe. Format: [{"title": "Song Title", "artist": "Artist Name", "explanation": "Why this song fits"}]. Reply ONLY with the raw JSON array, do not use Markdown code blocks like \`\`\`json.`;
+          
+          const geminiRes = await fetch(geminiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: promptText }] }] })
+          });
+          
+          if (!geminiRes.ok) {
+            let errorMsg = "Check your key.";
+            try {
+              const errData = await geminiRes.json();
+              errorMsg = errData.error?.message || geminiRes.statusText;
+            } catch (e) {}
+            throw new Error(`Failed to communicate with Gemini API: ${errorMsg}`);
+          }
+          
+          const geminiData = await geminiRes.json();
+          let textResult = geminiData.candidates[0].content.parts[0].text.trim();
+          
+          // Cleanup markdown if present
+          if (textResult.startsWith('```')) {
+            textResult = textResult.replace(/```json/g, '').replace(/```/g, '').trim();
+          }
+          
+          const songs = JSON.parse(textResult);
+
+          // 2. Fetch Spotify Token
+          setLoadingTextIndex(1);
+          const creds = btoa(`${spotifyClientId}:${spotifyClientSecret}`);
+          const tokenEndpoint = 'https://accounts.spotify.com/api/token';
+          const tokenHeaders = {
+            'Authorization': `Basic ${creds}`,
+            'Content-Type': 'application/x-www-form-urlencoded'
+          };
+          const tokenBody = 'grant_type=client_credentials';
+
+          let tokenData;
+          try {
+            // Try direct call first (works from localhost)
+            const directRes = await fetch(tokenEndpoint, {
+              method: 'POST', headers: tokenHeaders, body: tokenBody
+            });
+            if (directRes.ok) {
+              tokenData = await directRes.json();
+            } else {
+              throw new Error('direct failed');
+            }
+          } catch (_e) {
+            // Fallback to CORS proxies
+            const proxies = [
+              'https://corsproxy.io/?',
+              'https://api.codetabs.com/v1/proxy?quest='
+            ];
+            let proxyWorked = false;
+            for (const proxy of proxies) {
+              try {
+                const proxyRes = await fetch(proxy + tokenEndpoint, {
+                  method: 'POST', headers: tokenHeaders, body: tokenBody
+                });
+                if (proxyRes.ok) {
+                  tokenData = await proxyRes.json();
+                  proxyWorked = true;
+                  break;
+                }
+              } catch (_pe) { continue; }
+            }
+            if (!proxyWorked) throw new Error("Failed to authenticate with Spotify. CORS blocked. Please run this page from a local server (e.g. http://localhost:3000).");
+          }
+          const accessToken = tokenData.access_token;
+
+          // 3. Search Spotify for tracks
+          setLoadingTextIndex(2);
+          const resolvedTracks = [];
+          
+          for (const song of songs) {
+            const query = encodeURIComponent(`${song.title} artist:${song.artist}`);
+            const searchRes = await fetch(`https://api.spotify.com/v1/search?q=${query}&type=track&limit=1`, {
+              headers: { 'Authorization': `Bearer ${accessToken}` }
+            });
+            const searchData = await searchRes.json();
+            const track = searchData.tracks?.items?.[0];
+            
+            if (track) {
+              resolvedTracks.push({
+                id: track.id,
+                title: track.name,
+                artist: track.artists.map(a => a.name).join(', '),
+                coverArt: track.album.images[0]?.url || "https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?q=80&w=400&h=400&auto=format&fit=crop",
+                explanation: song.explanation,
+                duration: `${Math.floor(track.duration_ms / 60000)}:${((track.duration_ms % 60000) / 1000).toFixed(0).padStart(2, '0')}`,
+                spotifyUrl: track.external_urls.spotify
+              });
+            }
+          }
+
+          if (resolvedTracks.length === 0) {
+            throw new Error("Could not find any of the AI-suggested tracks on Spotify.");
+          }
+
+          // Build final data
+          setPlaylistData({
+            title: "Your AI Curated Mix",
+            coverArt: resolvedTracks[0].coverArt,
+            tracks: resolvedTracks
+          });
+
+          setStatus('results');
+
+        } catch (error) {
+          console.error(error);
+          alert(`Error: ${error.message}`);
+          setStatus('idle');
+        }
+      };
+
+      const reset = () => {
+        setStatus('idle');
+        setPrompt('');
+      };
+
+      const loginSpotify = async () => {
+        const verifier = generateRandomString(64);
+        sessionStorage.setItem('spotify_code_verifier', verifier);
+        const challenge = base64urlencode(await sha256(verifier));
+        const cId = spotifyClientId;
+        const redirect = window.location.origin + '/';
+        const scope = 'playlist-modify-public playlist-modify-private streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state';
+        const authUrl = `https://accounts.spotify.com/authorize?client_id=${cId}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}&scope=${encodeURIComponent(scope)}&code_challenge_method=S256&code_challenge=${challenge}`;
+        window.location.href = authUrl;
+      };
+
+      const exportToSpotify = async () => {
+        if (!spotifyUserToken) { loginSpotify(); return; }
+        setExporting(true);
+        try {
+          const meRes = await fetch('https://api.spotify.com/v1/me', { headers: {'Authorization': `Bearer ${spotifyUserToken}`} });
+          if (!meRes.ok) { sessionStorage.removeItem('spotify_user_token'); setSpotifyUserToken(null); loginSpotify(); return; }
+          const me = await meRes.json();
+          const plRes = await fetch(`https://api.spotify.com/v1/users/${me.id}/playlists`, {
+            method: 'POST', headers: {'Authorization': `Bearer ${spotifyUserToken}`, 'Content-Type': 'application/json'},
+            body: JSON.stringify({ name: playlistData.title || 'AI Curated Mix', description: 'Created by Tempo AI Music Concierge', public: true })
+          });
+          const pl = await plRes.json();
+          const uris = playlistData.tracks.map(t => `spotify:track:${t.id}`);
+          await fetch(`https://api.spotify.com/v1/playlists/${pl.id}/tracks`, {
+            method: 'POST', headers: {'Authorization': `Bearer ${spotifyUserToken}`, 'Content-Type': 'application/json'},
+            body: JSON.stringify({ uris })
+          });
+          window.open(pl.external_urls.spotify, '_blank');
+        } catch (e) { alert('Export failed: ' + e.message); }
+        setExporting(false);
+      };
+
+      return (
+        <>
+        <div className="min-h-screen relative overflow-hidden flex flex-col items-center justify-center p-6">
+          <div className="absolute inset-0 pointer-events-none overflow-hidden">
+            <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] rounded-full bg-accent/5 blur-[120px] mix-blend-screen" />
+            <div className="absolute bottom-[-20%] right-[-10%] w-[60%] h-[60%] rounded-full bg-blue-500/5 blur-[120px] mix-blend-screen" />
+          </div>
+
+          <button 
+            onClick={() => setShowSettings(true)}
+            className="absolute top-6 right-6 p-3 rounded-full hover:bg-white/10 text-white/50 hover:text-white transition-colors z-50"
+          >
+            <SettingsIcon />
+          </button>
+
+          {showSettings && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center modal-overlay">
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="glass-panel p-8 rounded-3xl w-full max-w-md relative border border-white/10 bg-[#121212]/90"
+              >
+                <button 
+                  onClick={() => setShowSettings(false)}
+                  className="absolute top-6 right-6 text-white/50 hover:text-white"
+                >
+                  <CloseIcon />
+                </button>
+                <h2 className="text-2xl font-bold mb-6">API Configuration</h2>
+                
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-white/70 mb-1">Gemini API Key</label>
+                    <input 
+                      type="password" 
+                      value={geminiKey}
+                      onChange={e => setGeminiKey(e.target.value)}
+                      className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-accent"
+                      placeholder="AIzaSy..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-white/70 mb-1">Spotify Client ID</label>
+                    <input 
+                      type="text" 
+                      value={spotifyClientId}
+                      onChange={e => setSpotifyClientId(e.target.value)}
+                      className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-accent"
+                      placeholder="Your Spotify Client ID"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-white/70 mb-1">Spotify Client Secret</label>
+                    <input 
+                      type="password" 
+                      value={spotifyClientSecret}
+                      onChange={e => setSpotifyClientSecret(e.target.value)}
+                      className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-accent"
+                      placeholder="Your Spotify Client Secret"
+                    />
+                  </div>
+                </div>
+
+                <button 
+                  onClick={saveSettings}
+                  className="w-full mt-8 bg-white text-black font-semibold py-3 rounded-xl hover:bg-white/90 transition-colors"
+                >
+                  Save Configuration
+                </button>
+              </motion.div>
+            </div>
+          )}
+
+          <AnimatePresence mode="wait">
+            {status === 'idle' && (
+              <motion.div
+                key="idle"
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -20, filter: "blur(10px)" }}
+                transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+                className="w-full max-w-3xl flex flex-col items-center text-center z-10"
+              >
+                <motion.h1 
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.2, duration: 0.8, ease: "easeOut" }}
+                  className="text-5xl md:text-7xl font-bold tracking-tighter mb-6 bg-clip-text text-transparent bg-gradient-to-br from-white to-white/40"
+                >
+                  Tell us your vibe.<br/>We'll set the tempo.
+                </motion.h1>
+                
+                <motion.div 
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.4, duration: 0.8, ease: "easeOut" }}
+                  className="w-full max-w-2xl relative mt-8"
+                >
+                  <div className="glass-panel rounded-3xl p-2 transition-all duration-300 focus-within:ring-2 focus-within:ring-white/20 focus-within:bg-surface/60">
+                    <textarea
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      placeholder="I want a mix of late 90s RnB and modern lo-fi for a rainy evening drive..."
+                      className="w-full bg-transparent border-none outline-none resize-none text-xl md:text-2xl p-6 text-white placeholder:text-white/30 h-32 md:h-40 font-light"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleGenerate();
+                        }
+                      }}
+                    />
+                    
+                    <div className="flex items-center justify-between p-4 pt-0">
+                      <div className="flex items-center bg-black/40 rounded-full p-1 border border-white/5">
+                        <button
+                          onClick={() => setMode('playlist')}
+                          className={`px-4 py-2 rounded-full text-sm font-medium transition-all duration-300 flex items-center gap-2 ${mode === 'playlist' ? 'bg-white/10 text-white shadow-sm' : 'text-white/50 hover:text-white/80'}`}
+                        >
+                          <Layers size={16} /> Playlist
+                        </button>
+                        <button
+                          onClick={() => setMode('songs')}
+                          className={`px-4 py-2 rounded-full text-sm font-medium transition-all duration-300 flex items-center gap-2 ${mode === 'songs' ? 'bg-white/10 text-white shadow-sm' : 'text-white/50 hover:text-white/80'}`}
+                        >
+                          <Disc3 size={16} /> Songs
+                        </button>
+                      </div>
+                      
+                      <button
+                        onClick={handleGenerate}
+                        disabled={!prompt.trim()}
+                        className="bg-white text-black px-6 py-3 rounded-full font-medium flex items-center gap-2 transition-all hover:scale-105 active:scale-95 disabled:opacity-50 disabled:hover:scale-100"
+                      >
+                        <Sparkles /> Generate
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+
+            {status === 'loading' && (
+              <motion.div
+                key="loading"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0, filter: "blur(10px)" }}
+                className="flex flex-col items-center justify-center z-10"
+              >
+                <div className="relative flex items-center justify-center w-32 h-32 mb-8">
+                  <motion.div
+                    animate={{ rotate: 360 }}
+                    transition={{ repeat: Infinity, duration: 4, ease: "linear" }}
+                    className="absolute inset-0 rounded-full border-t-2 border-l-2 border-white/20"
+                  />
+                  <motion.div
+                    animate={{ rotate: -360 }}
+                    transition={{ repeat: Infinity, duration: 3, ease: "linear" }}
+                    className="absolute inset-2 rounded-full border-b-2 border-r-2 border-accent/40"
+                  />
+                  <Headset className="text-white/50" size={32} />
+                </div>
+                
+                <AnimatePresence mode="wait">
+                  <motion.p
+                    key={loadingTextIndex}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    transition={{ duration: 0.5 }}
+                    className="text-xl md:text-2xl font-light text-white/80"
+                  >
+                    {loadingTexts[loadingTextIndex]}
+                  </motion.p>
+                </AnimatePresence>
+              </motion.div>
+            )}
+
+            {status === 'results' && playlistData && (
+              <motion.div
+                key="results"
+                initial={{ opacity: 0, y: 40 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
+                className="w-full max-w-5xl z-10 pb-20 pt-10"
+              >
+                <button 
+                  onClick={reset}
+                  className="text-white/50 hover:text-white mb-8 flex items-center gap-2 transition-colors text-sm font-medium tracking-wide uppercase"
+                >
+                  ← Start Over
+                </button>
+                
+                {mode === 'playlist' ? (
+                  <div className="flex flex-col md:flex-row gap-10 items-start">
+                    <motion.div 
+                      initial={{ opacity: 0, scale: 0.9 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ delay: 0.2, duration: 0.6 }}
+                      className="w-full md:w-1/3 shrink-0"
+                    >
+                      <div className="aspect-square rounded-2xl overflow-hidden shadow-2xl shadow-black/50 mb-6 relative group">
+                        <img src={playlistData.coverArt} alt="Playlist Cover" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                      </div>
+                      <h2 className="text-3xl font-bold mb-2">{playlistData.title}</h2>
+                      <p className="text-white/50 mb-6 text-sm">Curated by Gemini AI & Powered by Spotify</p>
+                      <button onClick={exportToSpotify} disabled={exporting} className="w-full bg-accent text-black font-semibold py-4 rounded-full flex items-center justify-center gap-2 hover:scale-[1.02] active:scale-[0.98] transition-all glow-accent disabled:opacity-70">
+                        <ExternalLink /> {exporting ? 'Exporting...' : spotifyUserToken ? 'Export to Spotify' : 'Login & Export to Spotify'}
+                      </button>
+                    </motion.div>
+                    
+                    <motion.div 
+                      initial={{ opacity: 0, x: 20 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ delay: 0.4, duration: 0.6 }}
+                      className="w-full md:w-2/3 glass-panel rounded-3xl p-2 md:p-4"
+                    >
+                      <div className="w-full text-left">
+                        <div className="text-white/40 text-sm grid grid-cols-12 px-6 py-3 border-b border-white/5">
+                          <div className="col-span-1">#</div>
+                          <div className="col-span-8">Title</div>
+                          <div className="col-span-3 text-right">Time</div>
+                        </div>
+                        <div className="mt-2">
+                          {playlistData.tracks.map((track, idx) => {
+                            const isPlaying = playerState?.track?.id === track.id && !playerState?.paused;
+                            const isCurrent = playerState?.track?.id === track.id;
+                            return (
+                            <div onClick={() => playTrack(track.id)} key={track.id} className={`grid grid-cols-12 items-center px-6 py-4 rounded-xl hover:bg-white/5 transition-colors group cursor-pointer ${isCurrent ? 'track-row-playing' : ''}`}>
+                              <div className="col-span-1">
+                                {isCurrent ? (
+                                  <span className="text-accent flex items-center">
+                                    {isPlaying ? <svg width="14" height="14" viewBox="0 0 24 24" fill="#1DB954"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg> : <Play size={14} fill="#1DB954" />}
+                                  </span>
+                                ) : (
+                                  <span className="text-white/40 group-hover:hidden">{idx + 1}</span>
+                                )}
+                                {!isCurrent && <span className="hidden group-hover:block text-accent"><Play size={14} fill="currentColor" /></span>}
+                              </div>
+                              <div className="col-span-8">
+                                <div className={`font-medium truncate pr-4 transition-colors ${isCurrent ? 'text-accent' : 'text-white group-hover:text-accent'}`}>{track.title}</div>
+                                <div className="text-white/50 text-sm mt-0.5 truncate pr-4">{track.artist}</div>
+                              </div>
+                              <div className="col-span-3 text-right text-white/50 text-sm">{track.duration}</div>
+                            </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </motion.div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="mb-12">
+                      <h2 className="text-3xl md:text-4xl font-bold mb-4">Song Suggestions</h2>
+                      <p className="text-white/50 text-lg max-w-2xl">Here are a few specific tracks we hand-picked based on your request, along with why they fit the vibe.</p>
+                    </div>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                      {playlistData.tracks.map((song, idx) => (
+                        <motion.a
+                          href={song.spotifyUrl} target="_blank" rel="noreferrer"
+                          key={song.id}
+                          initial={{ opacity: 0, y: 20 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ delay: 0.2 + idx * 0.1, duration: 0.6 }}
+                          className="glass-panel rounded-3xl overflow-hidden group hover:bg-surfaceHighlight transition-colors flex flex-col block"
+                        >
+                          <div className="aspect-square overflow-hidden relative">
+                            <img src={song.coverArt} alt={song.title} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" />
+                            <div className="absolute inset-0 bg-black/20 group-hover:bg-black/0 transition-colors" />
+                            <button className="absolute bottom-4 right-4 bg-accent text-black p-3 rounded-full opacity-0 translate-y-4 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-xl">
+                              <Play size={20} fill="currentColor" />
+                            </button>
+                          </div>
+                          <div className="p-6 flex flex-col flex-1">
+                            <h3 className="text-xl font-bold mb-1 truncate">{song.title}</h3>
+                            <p className="text-white/50 text-sm mb-4 truncate">{song.artist}</p>
+                            <p className="text-white/80 text-sm leading-relaxed mt-auto border-t border-white/5 pt-4">
+                              {song.explanation}
+                            </p>
+                          </div>
+                        </motion.a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Bottom Player Bar */}
+        {playerState?.track && (
+          <div className="player-bar">
+            {/* Progress bar */}
+            <div className="progress-bar-track" onClick={seekTo}>
+              <div className="progress-bar-fill" style={{width: `${playerState.duration > 0 ? (progressMs/playerState.duration)*100 : 0}%`}} />
+            </div>
+            <div className="flex items-center justify-between px-6 py-3">
+              {/* Track info */}
+              <div className="flex items-center gap-4 w-1/3">
+                {playerState.track.album?.images?.[0]?.url && (
+                  <img src={playerState.track.album.images[0].url} alt="art" className="w-12 h-12 rounded-lg shadow-lg" />
+                )}
+                <div className="overflow-hidden">
+                  <div className="text-sm font-semibold text-white truncate">{playerState.track.name}</div>
+                  <div className="text-xs text-white/50 truncate">{playerState.track.artists?.map(a => a.name).join(', ')}</div>
+                </div>
+              </div>
+
+              {/* Controls */}
+              <div className="flex flex-col items-center gap-1 w-1/3">
+                <div className="flex items-center gap-4">
+                  <button className="ctrl-btn" onClick={skipPrev}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                  </button>
+                  <button className="ctrl-btn play-btn" onClick={togglePlay}>
+                    {playerState.paused
+                      ? <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>
+                      : <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                    }
+                  </button>
+                  <button className="ctrl-btn" onClick={skipNext}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zm2-8.14L11.03 12 8 14.14V9.86zM16 6h2v12h-2z"/></svg>
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-white/40 w-full justify-center">
+                  <span>{fmt(progressMs)}</span>
+                  <span>/</span>
+                  <span>{fmt(playerState.duration)}</span>
+                </div>
+              </div>
+
+              {/* Volume / right */}
+              <div className="w-1/3 flex justify-end items-center gap-3">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                <input type="range" min="0" max="100" defaultValue="80"
+                  onChange={e => playerRef.current?.setVolume(e.target.value/100)}
+                  className="w-24 accent-accent h-1 rounded-full bg-white/10"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+        </>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
